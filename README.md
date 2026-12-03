@@ -751,7 +751,7 @@ Environment: `OSOPS_CURL`, `OSOPS_FZF` (command overrides), `OSOPS_COMPUTE_API_V
 ### Search Instance (`servers/search-instance.sh`)
 
 Read-only search for instances **by name or ID across all projects**, showing project, domain,
-fixed IPs, and floating IPs directly. Requires an admin role and `jq`; `curl` is optional.
+fixed IPs, floating IPs, and attached volumes directly. Requires an admin role and `jq`; `curl` is optional.
 
 ```bash
 servers/search-instance.sh                          # interactive (TUI): asks, then offers the next search
@@ -787,6 +787,13 @@ servers/search-instance.sh --project acme --ids /tmp/acme.ids db   # input for l
   `domain list` once per run. Without the Neutron API: `port list --device-id` per shown instance
   (max 4 in parallel, with a notice; OSC `port list` never returns `device_id`/`network_id`, so a single
   bulk call cannot be joined), the network from one `subnet list`, and one `floating ip list --long`.
+- **Volumes**: Cinder cannot filter volumes by server, so one paginated `GET volumes/detail?all_tenants=1`
+  (catalog `volumev3`, else `block-storage`) per search with results, joined on
+  `attachments[].server_id` (multi-attach volumes appear on every instance). Fallback (with a notice):
+  `volume list --all-projects --long` (its `Attached to` is the raw attachment list in `-f json`). The
+  table shows the number of volumes (*Volumes*); the detail view shows ID, Name, Device, Size, Type,
+  Status, and Bootable per volume, sorted by device. A region without a volume service shows `n/a`
+  (exit 0); a failed volume lookup is `(lookup failed)` with exit code 1. The CSV is unchanged.
 - **UUID not found**: OSC's `No server with a name or ID of '<id>' exists.`, or, when the message
   differs, `GET /servers/<id>` answering 404. Anything else (5xx, auth) is an error (exit 1).
 - A project/domain that no longer exists is `(not found: <id>)`; a failed lookup is
@@ -804,7 +811,8 @@ Instance ID,Instance Name,Status,Host,Project ID,Project Name,Domain ID,Domain N
   `--csv=PATH` / `--ids PATH` are used for the first search, later searches get `-2`, `-3`, ...
 
 Audit: options, region, microversion, per search the mode, query, project, and limit (`INPUT`), the
-server-side name filter, `RESULT action=lookup` with `count`/`shown`/`truncated`, lookups (counts only),
+server-side name filter, `RESULT action=lookup` with `count`/`shown`/`truncated`, lookups including
+volumes (counts only),
 output file paths, and `SEARCH_SUMMARY`. No IPs or instance details are logged.
 Environment: `OSOPS_CURL`, `OSOPS_COMPUTE_API_VERSION` (default 2.47), `OSOPS_SEARCH_BATCH` (IDs per
 API request, default 50), `OSOPS_SEARCH_OUTPUT_DIR` (default `/tmp`).

@@ -22,6 +22,8 @@
 #   projects / domains / networks / subnets / fips   ok | fail
 #   portcli_fail ID instance yang "port list --device-id" gagal
 #   catalog      ok | fail (API tidak tersedia)
+#   volsvc       ok (default: catalog volumev3) | blockstorage (hanya block-storage)
+#                | missing (tidak ada layanan volume) | fail (volume list gagal)
 #   portcli_sleep  detik per "port list" (default 0.2; tes Ctrl-C)
 
 # shellcheck disable=SC2016  # filter jq di dalam kutip tunggal (disengaja)
@@ -137,6 +139,16 @@ case "$CMD" in
                       Router: null, Status: .status, Description: "", Tags: [] } ]' "$FIX/fips.json"
         ;;
 
+    "volume list")
+        case "$(scen volsvc ok)" in
+            missing) echo "public endpoint for volumev3 service in RegionTest region not found" >&2; exit 1 ;;
+            fail)    echo "Service Unavailable (HTTP 503)" >&2; exit 1 ;;
+        esac
+        # Seperti OSC ListVolume --long -f json: "Attached to" = attachments mentah
+        jq '[ .[] | { ID: .id, Name: .name, Status: .status, Size: .size, Type: .volume_type,
+                      Bootable: .bootable, "Attached to": .attachments, Properties: {} } ]' "$FIX/volumes.json"
+        ;;
+
     "network list")
         fail_if networks
         cat "$FIX/networks.json"
@@ -156,9 +168,18 @@ case "$CMD" in
         jq -n --arg t "$TOKEN" '{expires: "2099-01-01T00:00:00+0000", id: $t, project_id: "p", user_id: "u"}'
         ;;
 
-    "catalog show network"|"catalog show compute")
+    "catalog show network"|"catalog show compute"|"catalog show volumev3"|"catalog show block-storage")
         [[ "$(scen catalog ok)" == "fail" ]] && { echo "Internal Server Error (HTTP 500)" >&2; exit 1; }
-        if [[ "$CMD" == *network ]]; then u="https://neutron.test:9696/" t=network; else u="https://nova.test:8774/v2.1" t=compute; fi
+        case "$CMD:$(scen volsvc ok)" in
+            "catalog show volumev3:blockstorage"|"catalog show block-storage:ok"|"catalog show block-storage:fail"|\
+            *volumev3:missing|*block-storage:missing)
+                echo "service ${CMD#catalog show } not found" >&2; exit 1 ;;
+        esac
+        case "$CMD" in
+            *network) u="https://neutron.test:9696/" t=network ;;
+            *compute) u="https://nova.test:8774/v2.1" t=compute ;;
+            *)        u="https://cinder.test:8776/v3/0123456789abcdef0123456789abcdef" t="${CMD#catalog show }" ;;
+        esac
         jq -n --arg u "$u" --arg t "$t" '{endpoints: [
             {id: "e1", interface: "internal", region_id: "RegionTest", url: "http://internal.invalid", region: "RegionTest"},
             {id: "e2", interface: "public", region_id: "RegionTest", url: $u, region: "RegionTest"}],

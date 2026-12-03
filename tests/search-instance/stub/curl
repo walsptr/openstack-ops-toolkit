@@ -3,11 +3,14 @@
 #   Neutron: GET /v2.0/ports?device_id=..&device_id=..   (filter berulang = OR)
 #            GET /v2.0/floatingips?port_id=..&port_id=..
 #   Nova   : GET /v2.1/servers/<id>   (200 atau 404)
+#   Cinder : GET /v3/<project>/volumes/detail?all_tenants=1  (pagination limit/marker,
+#            ukuran halaman scen/vol_page, default 3; link "next" lewat host lain)
 #
 # State di $STUB_STATE:
 #   curl.log        URL setiap pemanggilan
 #   curl_auth.log   "ok" / "missing" per pemanggilan (header token dari stdin -K -)
 #   scen/api        ok (default) | fail (HTTP 500 untuk Neutron)
+#   scen/volapi     ok (default) | fail (HTTP 500 untuk Cinder)
 
 # shellcheck disable=SC2016
 
@@ -44,7 +47,7 @@ query=""
 [[ "$url" == *\?* ]] && query="${url#*\?}"
 # Nilai parameter dengan nama tertentu (berulang)
 qvals() {
-    jq -Rn --arg q "$query" --arg k "$1" '$q | split("&") | map(select(startswith($k + "=")) | ltrimstr($k + "="))'
+    jq -cRn --arg q "$query" --arg k "$1" '$q | split("&") | map(select(startswith($k + "=")) | ltrimstr($k + "="))'
 }
 
 case "$path" in
@@ -58,6 +61,24 @@ case "$path" in
         else
             body="$(jq --argjson v "$(qvals port_id)" '{ floatingips: [ .[] | select(.port_id != null and (.port_id as $d | $v | index($d) != null)) ] }' "$FIX/fips.json")"
         fi
+        ;;
+    https://cinder.test:8776/v3/0123456789abcdef0123456789abcdef/volumes/detail)
+        if [[ -f "$STUB_STATE/scen/volapi" && "$(cat "$STUB_STATE/scen/volapi")" == "fail" ]]; then
+            echo "curl: (22) The requested URL returned error: 500" >&2
+            exit 22
+        fi
+        [[ "$(qvals all_tenants)" == '["1"]' ]] || { echo "stub: all_tenants=1 wajib" >&2; exit 22; }
+        page=3
+        [[ -f "$STUB_STATE/scen/vol_page" ]] && page="$(cat "$STUB_STATE/scen/vol_page")"
+        body="$(jq --argjson m "$(qvals marker)" --argjson page "$page" '
+            sort_by(.id) as $all
+            | (if ($m | length) == 0 then $all else [ $all[] | select(.id > $m[0]) ] end) as $rest
+            | $rest[0:$page] as $pg
+            | { volumes: $pg }
+              + (if ($rest | length) > $page then
+                   { volumes_links: [ { rel: "next",
+                       href: "http://proxy-internal:8776/v3/0123456789abcdef0123456789abcdef/volumes/detail?all_tenants=1&marker=\($pg[-1].id)" } ] }
+                 else {} end)' "$FIX/volumes.json")"
         ;;
     https://nova.test:8774/v2.1/servers/*)
         id="${path##*/}"

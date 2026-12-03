@@ -17,7 +17,7 @@ Usage: search-instance.sh [--exact | --regex] [--project NAMA|ID] [--limit N]
                           [--detail] [--csv | --csv=PATH] [--ids PATH] [--] [QUERY]
 
 Cari instance (semua project) berdasarkan nama atau ID, lalu tampilkan
-project, domain, fixed IP, dan floating IP. Read-only.
+project, domain, fixed IP, floating IP, dan volume yang terpasang. Read-only.
 
 Tanpa QUERY (mis. dari TUI) query dibaca dari terminal; setelah satu
 pencarian ditawarkan pencarian berikutnya (kosong atau "q" = keluar).
@@ -50,12 +50,15 @@ pencarian berikutnya mendapat akhiran -2, -3, ... (file tidak pernah ditimpa).
 Tanpa hasil: tidak ada file yang dibuat.
 
 Tampilan:
-  Banyak hasil : ID, Name, Status, Project, Domain, Fixed IP, Floating IP
+  Banyak hasil : ID, Name, Status, Project, Domain, Fixed IP, Floating IP,
+                 Volumes (jumlah volume terpasang)
   Detail       : ID, Name, Status, Power State, Host, AZ, Flavor, Created,
                  Project/Domain (nama + ID), per port: Port ID, Network,
-                 MAC, Fixed IP (IPv6 bentuk kanonik) + floating IP-nya
+                 MAC, Fixed IP (IPv6 bentuk kanonik) + floating IP-nya,
+                 per volume: ID, Name, Device, Size, Type, Status, Bootable
   Project/domain yang tidak ada lagi: "(not found: <id>)"; lookup yang
-  gagal: "(lookup failed: <id>)" dan exit code 1. Tanpa port/floating IP: "-".
+  gagal: "(lookup failed: <id>)" dan exit code 1. Tanpa port/floating IP/
+  volume: "-". Region tanpa layanan volume (Cinder): Volumes "n/a".
 
 CSV (permission 600, satu baris per fixed IP):
   Instance ID,Instance Name,Status,Host,Project ID,Project Name,Domain ID,
@@ -140,6 +143,7 @@ DOMAINS_STATE=""
 NETWORKS_STATE=""
 SUBNETS_STATE=""
 FIPS_STATE="ok"
+VOLS_STATE=""          # ok | fail | na (tanpa layanan volume)
 
 UUID_RE='^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
 
@@ -789,6 +793,76 @@ fetch_net() {
     fetch_net_cli "$idsf" "$ports" "$fips" "$pfail"
 }
 
+# ============================================================
+# 2b. Volume (Cinder): satu daftar massal semua project, di-join lewat
+# attachments[].server_id. Cinder tidak bisa memfilter volume per server.
+# ============================================================
+
+# Normalisasi GET volumes/detail dan "volume list --long -f json" (OSC 5.5.2/7.x)
+# shellcheck disable=SC2016
+JQ_NORM_VOL='
+def str: if . == null then "" else tostring end;
+[ .[] | {
+    id: (.id // .ID | str),
+    name: (.name // .Name | str),
+    size: (.size // .Size | str),
+    status: (.status // .Status | str),
+    type: (.volume_type // .Type | str),
+    bootable: (.bootable // .Bootable | str | ascii_downcase),
+    attachments: [ ((.attachments // ."Attached to") | if type == "array" then .[] else empty end)
+                   | objects | { server_id: (.server_id | str), device: (.device | str) } ] } ]
+'
+
+# Pesan "service tidak ada di catalog" (OSC: "service <x> not found")
+is_missing_service() {
+    [[ "$1" =~ (service [^ ]+ not found|endpoint for [^ ]+ service .*not found|tidak ditemukan di catalog|[Nn]o (service|endpoint)) ]]
+}
+
+# fetch_volumes OUT — VOLS_STATE = ok | fail | na (tidak ada layanan volume)
+fetch_volumes() {
+    local out="$1" raw="$WORK_DIR/volumes.raw" errf="$WORK_DIR/volumes.err" svc reason="" missing=0
+    VOLS_STATE="fail"
+    API_HEADERS=()
+    for svc in volumev3 block-storage; do
+        if api_setup "$svc"; then
+            if api_collect volumes/detail "all_tenants=1" volumes "$raw" &&
+                    jq "$JQ_NORM_VOL" "$raw" > "$out" 2>/dev/null; then
+                VOLS_STATE="ok"
+                log_result resource=volumes action=lookup result=SUCCESS method=api "service=$svc" \
+                    "count=$(jq length "$out")"
+                return 0
+            fi
+            reason="$API_REASON"
+            break
+        fi
+        reason="$API_REASON"
+        is_missing_service "$API_REASON" && missing=$(( missing + 1 ))
+    done
+
+    # Fallback CLI (API tidak tersedia / gagal); layanan tidak ada di catalog
+    # dilaporkan di bawah jika CLI juga tidak menemukannya
+    if (( missing < 2 )); then
+        warn "Cinder API tidak bisa dipakai (${reason:--}); memakai volume list CLI."
+    fi
+    if os_cli volume list --all-projects --long -f json > "$raw" 2>"$errf" &&
+            jq "$JQ_NORM_VOL" "$raw" > "$out" 2>/dev/null; then
+        VOLS_STATE="ok"
+        log_result resource=volumes action=lookup result=SUCCESS method=cli "count=$(jq length "$out")" \
+            "api_reason=${reason:--}"
+        return 0
+    fi
+    echo '[]' > "$out"
+    if (( missing == 2 )) && is_missing_service "$(last_error_line "$errf")"; then
+        VOLS_STATE="na"
+        echo "ℹ️  Layanan volume (Cinder) tidak ada di catalog region ini; kolom Volumes: n/a."
+        log_result resource=volumes action=lookup result=SKIPPED "reason=tidak ada layanan volume di catalog"
+        return 0
+    fi
+    warn "Gagal mengambil volume (api: ${reason:--}; cli: $(last_error_line "$errf")); kolom Volumes berisi (lookup failed)."
+    log_result resource=volumes action=lookup result=FAILED "msg=$(last_error_line "$errf")"
+    return 0
+}
+
 # Peta IPv6 → bentuk kanonik (lib/netinfo.sh); satu kali per alamat unik
 canon_ipv6() {
     local ports="$1" fips="$2" out="$3" ip c
@@ -816,7 +890,7 @@ def miss($state; $id): if $state == "fail" then "(lookup failed: \($id))" else "
 def ip4key: split(".") | map(tonumber? // 0);
 def iporder: sort_by(if test(":") then [1, [], .] else [0, ip4key, ""] end);
 $P[0] as $P | $D[0] as $D | $N[0] as $N | $V6[0] as $V6
-| $ports[0] as $ports | $fips[0] as $fips | $pfail[0] as $pfail
+| $ports[0] as $ports | $fips[0] as $fips | $pfail[0] as $pfail | $vols[0] as $vols
 | def canon: ($V6[.] // .);
   [ .[] | . as $s
     | ($P[$s.project_id] // null) as $p
@@ -837,6 +911,11 @@ $P[0] as $P | $D[0] as $D | $N[0] as $N | $V6[0] as $V6
                                    else [ $fips[] | select(.port_id == $pt.id and (.fixed | canon) == $ip) | .ip ]
                                         | unique end) })) } ]
       | sort_by([ (.network_name | ascii_downcase), .id ]) as $pl
+    | (if $vstate != "ok" then null
+       else [ $vols[] | select(any(.attachments[]; .server_id == $s.id))
+              | . + { device: ([ .attachments[] | select(.server_id == $s.id) | .device ] | first // "") }
+              | del(.attachments) ]
+            | sort_by([ (.device == ""), .device, .id ]) end) as $vl
     | $s + {
         project_name: (if $s.project_id == "" then "-"
                        elif $p != null then $p.name
@@ -854,7 +933,13 @@ $P[0] as $P | $D[0] as $D | $N[0] as $N | $V6[0] as $V6
                         or ($did != "" and $D[$did] == null and $dstate == "fail")
                         or $portfail
                         or ($fstate == "fail" and ([ $pl[].ips[] ] | length) > 0)
-                        or any($pl[]; .net_failed)) } ]
+                        or any($pl[]; .net_failed)
+                        or $vstate == "fail"),
+        volumes: $vl,
+        vol_text: (if $vstate == "fail" then "(lookup failed)"
+                   elif $vstate == "na" then "n/a"
+                   elif ($vl | length) == 0 then "-"
+                   else ($vl | length | tostring) end) } ]
 '
 
 # shellcheck disable=SC2016
@@ -867,10 +952,10 @@ def pad($n): if $n > 0 then . + (" " * $n) else . end;
 # shellcheck disable=SC2016
 JQ_TABLE='
 [ .[] | [ .id, (.name | dash | clean), (.status | dash), (.project_name | clean), (.domain_name | clean),
-          .fixed_text, .float_text ] ] as $rows
-| [ "ID", "Name", "Status", "Project", "Domain", "Fixed IP", "Floating IP" ] as $h
-| [ range(0; 7) as $i | ([ $h[$i], $rows[][$i] ] | map(length) | max) ] as $w
-| def line($r): [ range(0; 7) as $i | ($r[$i] | pad($w[$i] - ($r[$i] | length))) ] | join("  ") | sub(" +$"; "");
+          .fixed_text, .float_text, .vol_text ] ] as $rows
+| [ "ID", "Name", "Status", "Project", "Domain", "Fixed IP", "Floating IP", "Volumes" ] as $h
+| [ range(0; 8) as $i | ([ $h[$i], $rows[][$i] ] | map(length) | max) ] as $w
+| def line($r): [ range(0; 8) as $i | ($r[$i] | pad($w[$i] - ($r[$i] | length))) ] | join("  ") | sub(" +$"; "");
   line($h), line([ $w[] | "-" * . ]), ($rows[] | line(.))
 '
 
@@ -897,6 +982,18 @@ def fiptext: if . == null then "(lookup failed)" elif length == 0 then "-" else 
            ("    " + kv("MAC"; .mac)),
            (if (.ips | length) == 0 then ("    " + kv("Fixed IP"; "-"))
             else (.ips[] | "    " + kv("Fixed IP"; .ip) + "  → Floating IP: " + (.fips | fiptext)) end))
+   end),
+  (if .volumes == null then kv("Volume"; .vol_text)
+   elif (.volumes | length) == 0 then kv("Volume"; "-")
+   else (.volumes | to_entries[]
+         | .key as $k | .value
+         | kv("Volume \($k + 1)"; .id),
+           ("    " + kv("Name"; .name)),
+           ("    " + kv("Device"; .device)),
+           ("    " + kv("Size"; (if .size == "" then "" else "\(.size) GB" end))),
+           ("    " + kv("Type"; .type)),
+           ("    " + kv("Status"; .status)),
+           ("    " + kv("Bootable"; .bootable)))
    end)
 '
 
@@ -1068,13 +1165,14 @@ do_search() {
     jq -r '.[].id' "$shown" > "$WORK_DIR/ids"
     fetch_net "$WORK_DIR/ids" "$WORK_DIR/ports.json" "$WORK_DIR/fips.json" "$WORK_DIR/pfail.json"
     canon_ipv6 "$WORK_DIR/ports.json" "$WORK_DIR/fips.json" "$WORK_DIR/v6.json"
+    fetch_volumes "$WORK_DIR/volumes.json"
 
     jq --slurpfile P "$WORK_DIR/projects.json" --slurpfile D "$WORK_DIR/domains.json" \
         --slurpfile N "$WORK_DIR/networks.json" --slurpfile V6 "$WORK_DIR/v6.json" \
         --slurpfile ports "$WORK_DIR/ports.json" --slurpfile fips "$WORK_DIR/fips.json" \
-        --slurpfile pfail "$WORK_DIR/pfail.json" \
+        --slurpfile pfail "$WORK_DIR/pfail.json" --slurpfile vols "$WORK_DIR/volumes.json" \
         --arg pstate "$PROJECTS_STATE" --arg dstate "$DOMAINS_STATE" --arg nstate "$NETWORKS_STATE" \
-        --arg fstate "$FIPS_STATE" \
+        --arg fstate "$FIPS_STATE" --arg vstate "$VOLS_STATE" \
         "$JQ_ROWS" "$shown" > "$rows"
 
     echo

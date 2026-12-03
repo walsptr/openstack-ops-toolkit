@@ -1,0 +1,141 @@
+[
+  {
+    "id": "70000000-0000-4000-8000-000000000001",
+    "name": "multi-root",
+    "size": 20,
+    "status": "in-use",
+    "volume_type": "ceph-ssd",
+    "bootable": "true",
+    "os-vol-tenant-attr:tenant_id": "x",
+    "multiattach": false,
+    "attachments": [
+      {
+        "server_id": "e0000000-0000-4000-8000-000000000007",
+        "device": "/dev/vda",
+        "attachment_id": "att-/dev/vda",
+        "volume_id": "70000000-0000-4000-8000-000000000001",
+        "host_name": "compute-a",
+        "attached_at": "2026-11-01T10:00:00"
+      }
+    ]
+  },
+  {
+    "id": "70000000-0000-4000-8000-000000000002",
+    "name": "data, \"x\"",
+    "size": 100,
+    "status": "in-use",
+    "volume_type": "ceph-hdd",
+    "bootable": "false",
+    "os-vol-tenant-attr:tenant_id": "x",
+    "multiattach": false,
+    "attachments": [
+      {
+        "server_id": "e0000000-0000-4000-8000-000000000007",
+        "device": "/dev/vdb",
+        "attachment_id": "att-/dev/vdb",
+        "volume_id": "70000000-0000-4000-8000-000000000002",
+        "host_name": "compute-a",
+        "attached_at": "2026-11-01T10:00:00"
+      }
+    ]
+  },
+  {
+    "id": "70000000-0000-4000-8000-000000000003",
+    "name": "web-data",
+    "size": 10,
+    "status": "in-use",
+    "volume_type": "ceph-hdd",
+    "bootable": "false",
+    "os-vol-tenant-attr:tenant_id": "x",
+    "multiattach": false,
+    "attachments": [
+      {
+        "server_id": "e0000000-0000-4000-8000-000000000001",
+        "device": "/dev/vdb",
+        "attachment_id": "att-/dev/vdb",
+        "volume_id": "70000000-0000-4000-8000-000000000003",
+        "host_name": "compute-a",
+        "attached_at": "2026-11-01T10:00:00"
+      }
+    ]
+  },
+  {
+    "id": "70000000-0000-4000-8000-000000000004",
+    "name": "shared",
+    "size": 5,
+    "status": "in-use",
+    "volume_type": "multiattach",
+    "bootable": "false",
+    "os-vol-tenant-attr:tenant_id": "x",
+    "multiattach": true,
+    "attachments": [
+      {
+        "server_id": "e0000000-0000-4000-8000-000000000001",
+        "device": "/dev/vdc",
+        "attachment_id": "att-/dev/vdc",
+        "volume_id": "70000000-0000-4000-8000-000000000004",
+        "host_name": "compute-a",
+        "attached_at": "2026-11-01T10:00:00"
+      },
+      {
+        "server_id": "e0000000-0000-4000-8000-000000000012",
+        "device": "/dev/vdb",
+        "attachment_id": "att-/dev/vdb",
+        "volume_id": "70000000-0000-4000-8000-000000000004",
+        "host_name": "compute-a",
+        "attached_at": "2026-11-01T10:00:00"
+      }
+    ]
+  },
+  {
+    "id": "70000000-0000-4000-8000-000000000005",
+    "name": "free",
+    "size": 1,
+    "status": "available",
+    "volume_type": "ceph-hdd",
+    "bootable": "false",
+    "os-vol-tenant-attr:tenant_id": "x",
+    "multiattach": false,
+    "attachments": []
+  },
+  {
+    "id": "70000000-0000-4000-8000-000000000006",
+    "name": "other-vm",
+    "size": 1,
+    "status": "in-use",
+    "volume_type": "ceph-hdd",
+    "bootable": "false",
+    "os-vol-tenant-attr:tenant_id": "x",
+    "multiattach": false,
+    "attachments": [
+      {
+        "server_id": "e0000000-0000-4000-8000-0000000000aa",
+        "device": "/dev/vdb",
+        "attachment_id": "att-/dev/vdb",
+        "volume_id": "70000000-0000-4000-8000-000000000006",
+        "host_name": "compute-a",
+        "attached_at": "2026-11-01T10:00:00"
+      }
+    ]
+  },
+  {
+    "id": "70000000-0000-4000-8000-000000000007",
+    "name": "",
+    "size": 3,
+    "status": "in-use",
+    "volume_type": "ceph-hdd",
+    "bootable": "false",
+    "os-vol-tenant-attr:tenant_id": "x",
+    "multiattach": false,
+    "attachments": [
+      {
+        "server_id": "e0000000-0000-4000-8000-000000000007",
+        "device": "/dev/vdc",
+        "attachment_id": "att-/dev/vdc",
+        "volume_id": "70000000-0000-4000-8000-000000000007",
+        "host_name": "compute-a",
+        "attached_at": "2026-11-01T10:00:00"
+      }
+    ]
+  }
+]

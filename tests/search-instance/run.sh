@@ -613,6 +613,65 @@ t_interactive() {
     expect_eq "lookup gagal di mode interaktif: exit 1" "$(tmux_exit)" 1
 }
 
+t_volumes() {
+    begin "volume: detail, kolom tabel, pagination Cinder, fallback, n/a" || return 0
+    run -- multi
+    expect_eq "exit 0" "$RC" 0
+    expect_match "volume 1 = root /dev/vda" "$OUT" "Volume 1    : 70000000-0000-4000-8000-000000000001.*Name        : multi-root.*Device      : /dev/vda.*Size        : 20 GB.*Type        : ceph-ssd.*Status      : in-use.*Bootable    : true"
+    expect_match "volume 2 nama dengan koma/kutip" "$OUT" 'Volume 2    : 70000000-0000-4000-8000-000000000002.*Name        : data, "x".*Device      : /dev/vdb'
+    expect_match "volume tanpa nama: -" "$OUT" "Volume 3    : 70000000-0000-4000-8000-000000000007.*Name        : -.*Device      : /dev/vdc"
+    expect_no_match "volume lain tidak ikut" "$OUT" "other-vm|free"
+    local n
+    n="$(grep -c 'cinder.test:8776/v3/0123456789abcdef0123456789abcdef/volumes/detail?all_tenants=1' "$WORK/state/curl.log")"
+    expect_eq "pagination: 3 halaman (7 volume / 3)" "$n" 3
+    expect_no_match "link next lewat endpoint catalog (bukan proxy)" "$(cat "$WORK/state/curl.log")" "proxy-internal"
+    expect_no_match "metode api: tanpa volume list CLI" "$(calls)" "volume list"
+    expect_match "log volumes api" "$(log_text)" "RESULT resource=volumes action=lookup result=SUCCESS method=api service=volumev3 count=7"
+    expect_no_match "nama volume tidak di log" "$(log_text)" "multi-root"
+
+    reset_state
+    run -- web
+    expect_match "tabel: header Volumes" "$OUT" "Floating IP  Volumes"
+    expect_match "tabel: web.01 2 volume (multiattach)" "$OUT" "$S01  web.01 .*203.0.113.5  2"
+    expect_match "tabel: WEB.01 1 volume (multiattach)" "$OUT" "$S12  WEB.01 .* -  +1"
+    expect_match "tabel: webX01 tanpa volume" "$OUT" "$S02  webX01 .* -  +-"
+
+    reset_state
+    run -- "[test]"
+    expect_match "instance tanpa volume: Volume -" "$OUT" "  Volume      : -"
+
+    reset_state
+    scenario volsvc blockstorage
+    run -- multi
+    expect_match "service block-storage" "$(log_text)" "method=api service=block-storage count=7"
+    expect_match "block-storage: volume tampil" "$OUT" "Volume 1    : 70000000-0000-4000-8000-000000000001"
+
+    reset_state
+    scenario volapi fail
+    run -- multi
+    expect_eq "Cinder API gagal: exit 0" "$RC" 0
+    expect_match "peringatan fallback" "$OUT" "Cinder API tidak bisa dipakai .*memakai volume list CLI"
+    expect_match "CLI: volume list --all-projects --long" "$(calls)" "volume list --all-projects --long -f json"
+    expect_match "CLI: volume tetap tampil" "$OUT" "Volume 2    : 70000000-0000-4000-8000-000000000002.*Size        : 100 GB"
+
+    reset_state
+    scenario volsvc missing
+    run -- web
+    expect_eq "tanpa Cinder: exit 0" "$RC" 0
+    expect_match "pemberitahuan n/a" "$OUT" "Layanan volume \\(Cinder\\) tidak ada di catalog"
+    expect_no_match "tanpa peringatan fallback" "$OUT" "Cinder API tidak bisa dipakai"
+    expect_match "kolom n/a" "$OUT" "$S01  web.01 .*203.0.113.5  n/a"
+    expect_match "log SKIPPED" "$(log_text)" "RESULT resource=volumes action=lookup result=SKIPPED"
+
+    reset_state
+    scenario volsvc fail
+    scenario volapi fail
+    run -- web
+    expect_eq "volume lookup gagal: exit 1" "$RC" 1
+    expect_match "kolom (lookup failed)" "$OUT" "$S01  web.01 .*203.0.113.5  \\(lookup failed\\)"
+    expect_match "log FAILED" "$(log_text)" "RESULT resource=volumes action=lookup result=FAILED"
+}
+
 t_interrupt() {
     begin "Ctrl-C saat fallback paralel: worker berhenti, temp dihapus" || return 0
     scenario catalog fail
@@ -662,6 +721,7 @@ t_cli_fallback
 t_osc55
 t_project
 t_args
+t_volumes
 t_interactive
 t_interrupt
 t_logs
