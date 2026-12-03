@@ -225,6 +225,7 @@ bash tests/rc-candidates/run.sh             # RC file candidates in main.sh (--r
 bash tests/view-container-logs/run.sh       # view-container-logs + lib/rhosp.sh + lib/containerlogs.sh (stub ssh/sudo/fzf/less, tmux, setsid)
 bash tests/search-container-logs/run.sh     # search-container-logs (same stubs; real find/grep/zgrep/xargs/nice/ionice/timeout)
 bash tests/list-routers/run.sh              # list-routers (stub CLI + stub curl: cli/api, pagination, incomplete CLI gateway info)
+bash tests/search-instance/run.sh           # search-instance (stub CLI emulating the Nova name filter on mysql/pg + stub curl, tmux)
 bash tests/backup-network-state/run.sh      # backup-network-state (stub ssh with detached remote + /tmp map, stub sudo/ip/iptables*/nft; real iptables/nft in unshare -rn when available)
 bash tests/restore-network-state/run.sh     # restore-network-state (stateful fake node: live iptables/nft/routes, systemd-run timers, pcs; real iptables/nft in unshare -rn; ~15 min)
 bash main.sh --workdir . --list             # discovery + metadata as Markdown table

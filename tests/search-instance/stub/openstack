@@ -1,0 +1,172 @@
+#!/bin/bash
+# Stub OpenStack CLI untuk tests/search-instance (dipakai lewat OSOPS_OS_CMD).
+# Hanya perintah read-only yang dikenali; perintah lain dicatat dan exit 2.
+#
+# Filter "server list --name" meniru Nova: regex TANPA anchor di sisi DB.
+#   scen/db = mysql (default): MariaDB REGEXP + collation *_ci (case-insensitive),
+#             "|" di-escape (nova _safe_regex_mysql)
+#           | pg: PostgreSQL "~" (case-sensitive)
+#
+# State di $STUB_STATE:
+#   calls.log    setiap pemanggilan (argv)
+#   scen/<nama>  skenario (tidak ada = default)
+#
+# Skenario:
+#   db           mysql (default) | pg
+#   osc          7 (default: Created At ada) | 55 (OSC 5.5.2: tanpa Created At,
+#                power state teks)
+#   maxmv        Max Microversion compute (default 2.79)
+#   serverlist   ok | fail
+#   show_nf      osc (default: "No server with a name or ID of ...")
+#                | other (pesan lain, exit 1) | error (HTTP 500)
+#   projects / domains / networks / subnets / fips   ok | fail
+#   portcli_fail ID instance yang "port list --device-id" gagal
+#   catalog      ok | fail (API tidak tersedia)
+#   portcli_sleep  detik per "port list" (default 0.2; tes Ctrl-C)
+
+# shellcheck disable=SC2016  # filter jq di dalam kutip tunggal (disengaja)
+
+set -o errexit
+set -o nounset
+set -o pipefail
+
+: "${STUB_STATE:?STUB_STATE belum diset}"
+FIX="$(cd "$(dirname "${BASH_SOURCE[0]}")/../fixtures" && pwd)"
+TOKEN="gAAAAAstubTOKENrahasia-0123456789"
+
+printf '%s\n' "$*" >> "$STUB_STATE/calls.log"
+
+scen() {
+    local f="$STUB_STATE/scen/$1"
+    if [[ -f "$f" ]]; then cat "$f"; else echo "$2"; fi
+}
+
+fail_if() {
+    [[ "$(scen "$1" ok)" == "fail" ]] && { echo "${2:-Service Unavailable (HTTP 503)}" >&2; exit 1; }
+    return 0
+}
+
+# Opsi global
+if [[ "${1:-}" == "--os-compute-api-version" ]]; then
+    echo "$2" > "$STUB_STATE/last_mv"
+    shift 2
+fi
+
+# Argumen bernama → variabel; -c dikumpulkan
+NAME_F="" PROJECT_F="" DEVICE_F="" COLS=() WORDS=()
+while (( $# > 0 )); do
+    case "$1" in
+        --name=*)    NAME_F="${1#*=}"; shift ;;
+        --name)      NAME_F="$2"; shift 2 ;;
+        --project)   PROJECT_F="$2"; shift 2 ;;
+        --device-id) DEVICE_F="$2"; shift 2 ;;
+        --service)   WORDS+=("service:$2"); shift 2 ;;
+        -c)          COLS+=("$2"); shift 2 ;;
+        -f)          shift 2 ;;
+        --all-projects|--long|-n) shift ;;
+        *)           WORDS+=("$1"); shift ;;
+    esac
+done
+CMD="${WORDS[*]}"
+
+case "$CMD" in
+    "versions show service:compute")
+        jq -n --arg m "$(scen maxmv 2.79)" '[{"Region Name": "RegionTest", "Service Type": "compute",
+            "Version": "2.1", "Status": "CURRENT", "Endpoint": "https://nova.test:8774/v2.1/",
+            "Min Microversion": "2.1", "Max Microversion": $m}]'
+        ;;
+
+    "server list")
+        fail_if serverlist
+        cols="$(printf '%s\n' "${COLS[@]}" | jq -R . | jq -s .)"
+        jq --arg re "$NAME_F" --arg db "$(scen db mysql)" --arg p "$PROJECT_F" --arg osc "$(scen osc 7)" \
+           --argjson cols "$cols" '
+            (if $db == "mysql" then ($re | gsub("\\|"; "\\|")) else $re end) as $r
+            | [ .[]
+                | select($p == "" or .tenant_id == $p)
+                | select($re == "" or (.name | test($r; if $db == "mysql" then "i" else "" end)))
+                | { ID: .id, Name: .name, Status: .status,
+                    "Power State": (if $osc == "55" then "Running" else ."OS-EXT-STS:power_state" end),
+                    Host: ."OS-EXT-SRV-ATTR:host", "Availability Zone": ."OS-EXT-AZ:availability_zone",
+                    Flavor: .flavor.original_name, "Project ID": .tenant_id }
+                  + (if $osc == "55" then {} else { "Created At": .created } end)
+                # cliff: hanya kolom yang diminta DAN dikenal
+                | with_entries(select(.key as $k | $cols | index($k) != null)) ]' "$FIX/servers.json"
+        ;;
+
+    "server show "*)
+        id="${CMD#server show }"
+        if jq -e --arg id "$id" 'any(.[]; .id == $id)' "$FIX/servers.json" >/dev/null; then
+            jq --arg id "$id" '.[] | select(.id == $id) | . + { project_id: .tenant_id, addresses: {} } | del(.tenant_id)' \
+                "$FIX/servers.json"
+        else
+            case "$(scen show_nf osc)" in
+                osc)   echo "No server with a name or ID of '$id' exists." >&2 ;;
+                other) echo "ResourceNotFound: server $id tidak ada (pesan versi lain)" >&2 ;;
+                error) echo "Internal Server Error (HTTP 500)" >&2 ;;
+            esac
+            exit 1
+        fi
+        ;;
+
+    "port list")
+        [[ -n "$DEVICE_F" ]] || { echo "stub: port list tanpa --device-id tidak didukung" >&2; exit 2; }
+        # Konkurensi: catat jumlah proses port list yang aktif bersamaan (maksimum)
+        mkdir -p "$STUB_STATE/active"
+        : > "$STUB_STATE/active/$$"
+        n_active="$(find "$STUB_STATE/active" -type f | wc -l)"
+        echo "$n_active" >> "$STUB_STATE/concurrency.log"
+        sleep "$(scen portcli_sleep 0.2)"
+        rm -f "$STUB_STATE/active/$$"
+        [[ "$(scen portcli_fail none)" == "$DEVICE_F" ]] && { echo "Gateway Timeout (HTTP 504)" >&2; exit 1; }
+        # Seperti OSC ListPort: tanpa device_id / network_id / project_id
+        jq --arg d "$DEVICE_F" '[ .[] | select(.device_id == $d)
+            | { ID: .id, Name: .name, "MAC Address": .mac_address, "Fixed IP Addresses": .fixed_ips,
+                Status: .status, "Security Groups": [], "Device Owner": .device_owner, Tags: [] } ]' "$FIX/ports.json"
+        ;;
+
+    "subnet list")
+        fail_if subnets
+        cat "$FIX/subnets.json"
+        ;;
+
+    "floating ip list")
+        fail_if fips
+        jq '[ .[] | { ID: .id, "Floating IP Address": .floating_ip_address, "Fixed IP Address": .fixed_ip_address,
+                      Port: .port_id, "Floating Network": .floating_network_id, Project: .project_id,
+                      Router: null, Status: .status, Description: "", Tags: [] } ]' "$FIX/fips.json"
+        ;;
+
+    "network list")
+        fail_if networks
+        cat "$FIX/networks.json"
+        ;;
+
+    "project list")
+        fail_if projects "You are not authorized to perform the requested action: identity:list_projects. (HTTP 403)"
+        cat "$FIX/projects.json"
+        ;;
+
+    "domain list")
+        fail_if domains "You are not authorized to perform the requested action: identity:list_domains. (HTTP 403)"
+        cat "$FIX/domains.json"
+        ;;
+
+    "token issue")
+        jq -n --arg t "$TOKEN" '{expires: "2099-01-01T00:00:00+0000", id: $t, project_id: "p", user_id: "u"}'
+        ;;
+
+    "catalog show network"|"catalog show compute")
+        [[ "$(scen catalog ok)" == "fail" ]] && { echo "Internal Server Error (HTTP 500)" >&2; exit 1; }
+        if [[ "$CMD" == *network ]]; then u="https://neutron.test:9696/" t=network; else u="https://nova.test:8774/v2.1" t=compute; fi
+        jq -n --arg u "$u" --arg t "$t" '{endpoints: [
+            {id: "e1", interface: "internal", region_id: "RegionTest", url: "http://internal.invalid", region: "RegionTest"},
+            {id: "e2", interface: "public", region_id: "RegionTest", url: $u, region: "RegionTest"}],
+            id: "s1", name: $t, type: $t}'
+        ;;
+
+    *)
+        echo "stub openstack: perintah tidak dikenal: $CMD" >&2
+        exit 2
+        ;;
+esac

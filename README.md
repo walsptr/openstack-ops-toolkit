@@ -213,6 +213,7 @@ Generated with `bash main.sh --workdir . --list`:
 | Instances Information | servers | `servers/get-instance-info.sh` | no | Show instance name, project, and domain for an instance ID (or a list from a file, saved as CSV in /tmp) |
 | List Instances by Host | servers | `servers/list-instances-by-host.sh` | no | Export instances on selected compute hosts to CSV (for maintenance notice) |
 | Live Migrate Instances | servers | `servers/live-migrate.sh` | yes | Live migrate a list of instances to a target compute host with monitoring |
+| Search Instance | servers | `servers/search-instance.sh` | no | Cari VM berdasarkan nama atau ID, tampilkan project, domain, fixed IP, dan floating IP |
 | Delete Volume | volumes | `volumes/delete-volume.sh` | yes | Delete available Cinder volumes (single ID or list), including snapshots (--purge) |
 | Import Volume from NetApp | volumes | `volumes/import-vol-from-netapp.sh` | yes | Bring an existing NetApp volume under Cinder management (cinder manage) |
 
@@ -746,6 +747,67 @@ Audit: chosen hosts, `--extended`, method and fallback reason, API pages, lookup
 
 Environment: `OSOPS_CURL`, `OSOPS_FZF` (command overrides), `OSOPS_COMPUTE_API_VERSION` (default
 `2.47`), `OSOPS_SERVER_PAGE_LIMIT` (page size for the API, default none).
+
+### Search Instance (`servers/search-instance.sh`)
+
+Read-only search for instances **by name or ID across all projects**, showing project, domain,
+fixed IPs, and floating IPs directly. Requires an admin role and `jq`; `curl` is optional.
+
+```bash
+servers/search-instance.sh                          # interactive (TUI): asks, then offers the next search
+servers/search-instance.sh web.01                   # substring, case-insensitive, literal
+servers/search-instance.sh 3F2B1C4D-0000-4000-8000-00000000ABCD   # full UUID → one "server show" (lowercased)
+servers/search-instance.sh --exact web-01 --detail
+servers/search-instance.sh --regex '^db-(a|b)[0-9]+$' --project acme --csv
+servers/search-instance.sh --project acme --ids /tmp/acme.ids db   # input for live-migrate.sh --file
+```
+
+| Option | Meaning |
+|---|---|
+| `--exact` | Exact name (case-sensitive) |
+| `--regex` | Raw regex, jq/Oniguruma syntax, case-sensitive (`(?i)` for insensitive). Always fetches the full instance list (narrowed by `--project`) |
+| `--project NAME\|ID` | Narrow to one project; a name used in more than one domain is rejected (use the ID) |
+| `--limit N` | Results shown, default 50 (1-1000). More: `ditampilkan X dari Y hasil; CSV/.ids hanya memuat X` |
+| `--detail` | Detail view per instance (automatic for exactly one result) |
+| `--csv` / `--csv=PATH` | CSV to `/tmp/search-instance-<YYYYmmdd-HHMMSS>.csv` / `PATH` (a separate `--csv PATH` would be read as a second query and is rejected) |
+| `--ids PATH` | Instance IDs in the `servers/live-migrate.sh --file` format |
+
+- **Name filter.** Nova treats `name` as an unanchored regex evaluated by the database: MySQL/MariaDB
+  `REGEXP` (case sensitivity follows the column collation; Nova escapes every `|`), PostgreSQL `~`
+  (case-sensitive). OSC 7.1.2 / openstacksdk 4.0.0 passes `name` to the server without client-side
+  filtering (unlike `--host`). The script therefore never sends the user's query as a regex: it sends
+  the longest `[A-Za-z0-9_-]` run with every letter as `[xX]` (`web.01` → `[wW][eE][bB]`), which is a
+  superset on every backend, and applies the real semantics in `jq`. Queries without such a run (e.g.
+  only non-ASCII letters) and `--regex` fetch the full list. Not supported: a Nova database other than
+  MySQL/PostgreSQL/sqlite (Nova then uses `LIKE`).
+- **Data in bulk** (no `server show`/`port list` per instance): `server list --all-projects --long`
+  (all pages) or one `server show` for a UUID; ports of the shown instances via
+  `GET /v2.0/ports?device_id=..&device_id=..` in batches of 50 and floating IPs via
+  `GET /v2.0/floatingips?port_id=..` (`lib/api.sh`); `network list`, `project list --long`, and
+  `domain list` once per run. Without the Neutron API: `port list --device-id` per shown instance
+  (max 4 in parallel, with a notice; OSC `port list` never returns `device_id`/`network_id`, so a single
+  bulk call cannot be joined), the network from one `subnet list`, and one `floating ip list --long`.
+- **UUID not found**: OSC's `No server with a name or ID of '<id>' exists.`, or, when the message
+  differs, `GET /servers/<id>` answering 404. Anything else (5xx, auth) is an error (exit 1).
+- A project/domain that no longer exists is `(not found: <id>)`; a failed lookup is
+  `(lookup failed: <id>)` with a warning and exit code 1. Instances without ports or floating IPs show `-`.
+  IPv6 addresses are shown in canonical form (`lib/netinfo.sh`).
+- *Created* is `-` when the OSC version cannot return `Created At` in `server list`. *Host* is the
+  `Host` column of `server list` (OSC 7.x: hypervisor hostname) or `OS-EXT-SRV-ATTR:host` for a UUID.
+- CSV (permission 600, never overwrites; no file when there are no results), one row per fixed IP:
+
+```
+Instance ID,Instance Name,Status,Host,Project ID,Project Name,Domain ID,Domain Name,Network,Port ID,Fixed IP,Floating IP
+```
+
+- Interactive mode: options apply to every search; an empty answer or `q` ends it. Explicit
+  `--csv=PATH` / `--ids PATH` are used for the first search, later searches get `-2`, `-3`, ...
+
+Audit: options, region, microversion, per search the mode, query, project, and limit (`INPUT`), the
+server-side name filter, `RESULT action=lookup` with `count`/`shown`/`truncated`, lookups (counts only),
+output file paths, and `SEARCH_SUMMARY`. No IPs or instance details are logged.
+Environment: `OSOPS_CURL`, `OSOPS_COMPUTE_API_VERSION` (default 2.47), `OSOPS_SEARCH_BATCH` (IDs per
+API request, default 50), `OSOPS_SEARCH_OUTPUT_DIR` (default `/tmp`).
 
 ### IP Information (`network/get-ip-info.sh`)
 
@@ -1498,7 +1560,8 @@ Relative paths resolve against the workdir. Existing `scripts.env` files in the 
 Category directories are discovered dynamically; add a directory to add a category.
 
 Tests for `servers/live-migrate.sh`, `volumes/delete-volume.sh`, `images/upload-img.sh`,
-`network/collect-public-fip.sh`, `servers/list-instances-by-host.sh` and `network/get-ip-info.sh` run
+`network/collect-public-fip.sh`, `servers/list-instances-by-host.sh`, `network/get-ip-info.sh` and
+`servers/search-instance.sh` (its stub emulates Nova's `name` regex filter on MySQL and PostgreSQL) run
 against a stub OpenStack CLI (and stub `qemu-img` / `curl`; no cloud needed; requires `tmux`, `jq`,
 `flock`; `fzf` for the picker tests; the `get-ip-info` installer test uses `unshare -r`).
 `rhosp/collect-sosreport.sh` runs against stub `ssh`/`scp`/`ansible-inventory`/`sudo`/`sosreport`/`pcs`/`fzf`
@@ -1521,6 +1584,7 @@ bash tests/collect-public-fip/run.sh
 bash tests/list-instances-by-host/run.sh
 bash tests/get-ip-info/run.sh
 bash tests/list-routers/run.sh
+bash tests/search-instance/run.sh
 bash tests/collect-sosreport/run.sh
 bash tests/create-vm/run.sh
 bash tests/view-container-logs/run.sh

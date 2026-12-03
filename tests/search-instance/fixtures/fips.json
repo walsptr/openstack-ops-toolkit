@@ -1,0 +1,6 @@
+[
+ {"id": "90000000-0000-4000-8000-000000000001", "floating_ip_address": "203.0.113.5", "fixed_ip_address": "10.0.0.5", "port_id": "f0000000-0000-4000-8000-000000000001", "project_id": "a0000000000000000000000000000001", "floating_network_id": "pub", "status": "ACTIVE"},
+ {"id": "90000000-0000-4000-8000-000000000010", "floating_ip_address": "203.0.113.10", "fixed_ip_address": "10.0.0.10", "port_id": "f0000000-0000-4000-8000-000000000071", "project_id": "a0000000000000000000000000000002", "floating_network_id": "pub", "status": "ACTIVE"},
+ {"id": "90000000-0000-4000-8000-000000000099", "floating_ip_address": "203.0.113.99", "fixed_ip_address": null, "port_id": null, "project_id": "a0000000000000000000000000000002", "floating_network_id": "pub", "status": "DOWN"},
+ {"id": "90000000-0000-4000-8000-000000000060", "floating_ip_address": "203.0.113.60", "fixed_ip_address": "10.9.0.60", "port_id": "f1000000-0000-4000-8000-000000000060", "project_id": "a0000000000000000000000000000002", "floating_network_id": "pub", "status": "ACTIVE"}
+]

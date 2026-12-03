@@ -1,0 +1,79 @@
+#!/bin/bash
+# Stub curl untuk tests/search-instance (dipakai lewat OSOPS_CURL).
+#   Neutron: GET /v2.0/ports?device_id=..&device_id=..   (filter berulang = OR)
+#            GET /v2.0/floatingips?port_id=..&port_id=..
+#   Nova   : GET /v2.1/servers/<id>   (200 atau 404)
+#
+# State di $STUB_STATE:
+#   curl.log        URL setiap pemanggilan
+#   curl_auth.log   "ok" / "missing" per pemanggilan (header token dari stdin -K -)
+#   scen/api        ok (default) | fail (HTTP 500 untuk Neutron)
+
+# shellcheck disable=SC2016
+
+set -o errexit
+set -o nounset
+set -o pipefail
+
+: "${STUB_STATE:?STUB_STATE belum diset}"
+FIX="$(cd "$(dirname "${BASH_SOURCE[0]}")/../fixtures" && pwd)"
+TOKEN="gAAAAAstubTOKENrahasia-0123456789"
+
+out="" url="" cfg=""
+while (( $# > 0 )); do
+    case "$1" in
+        -K)  [[ "$2" == "-" ]] && cfg="$(cat)"; shift 2 ;;
+        -o)  out="$2"; shift 2 ;;
+        --connect-timeout|--max-time|--cacert|--cert|--key) shift 2 ;;
+        -*)  shift ;;
+        *)   url="$1"; shift ;;
+    esac
+done
+printf '%s\n' "$url" >> "$STUB_STATE/curl.log"
+
+if [[ "$cfg" == *"header = \"X-Auth-Token: $TOKEN\""* ]]; then
+    echo ok >> "$STUB_STATE/curl_auth.log"
+else
+    echo missing >> "$STUB_STATE/curl_auth.log"
+    echo "curl: (22) The requested URL returned error: 401" >&2
+    exit 22
+fi
+
+path="${url%%\?*}"
+query=""
+[[ "$url" == *\?* ]] && query="${url#*\?}"
+# Nilai parameter dengan nama tertentu (berulang)
+qvals() {
+    jq -Rn --arg q "$query" --arg k "$1" '$q | split("&") | map(select(startswith($k + "=")) | ltrimstr($k + "="))'
+}
+
+case "$path" in
+    https://neutron.test:9696/v2.0/ports|https://neutron.test:9696/v2.0/floatingips)
+        if [[ -f "$STUB_STATE/scen/api" && "$(cat "$STUB_STATE/scen/api")" == "fail" ]]; then
+            echo "curl: (22) The requested URL returned error: 500" >&2
+            exit 22
+        fi
+        if [[ "$path" == */ports ]]; then
+            body="$(jq --argjson v "$(qvals device_id)" '{ ports: [ .[] | select(.device_id as $d | $v | index($d) != null) ] }' "$FIX/ports.json")"
+        else
+            body="$(jq --argjson v "$(qvals port_id)" '{ floatingips: [ .[] | select(.port_id != null and (.port_id as $d | $v | index($d) != null)) ] }' "$FIX/fips.json")"
+        fi
+        ;;
+    https://nova.test:8774/v2.1/servers/*)
+        id="${path##*/}"
+        if ! body="$(jq -e --arg id "$id" '{ server: (.[] | select(.id == $id)) }' "$FIX/servers.json")"; then
+            echo "curl: (22) The requested URL returned error: 404" >&2
+            exit 22
+        fi
+        ;;
+    *)
+        echo "curl: (22) The requested URL returned error: 404 ($url)" >&2
+        exit 22
+        ;;
+esac
+
+if [[ -n "$out" ]]; then
+    printf '%s\n' "$body" > "$out"
+else
+    printf '%s\n' "$body"
+fi
