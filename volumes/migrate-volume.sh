@@ -392,9 +392,12 @@ term_cols() {
     printf '%s' "$size"
 }
 
-# Baris error terakhir yang tidak kosong dari file stderr
+# Baris error terakhir yang tidak kosong dari file stderr. Kredensial di URL
+# (user:pass@, token/signature/key/password di query) dimasker karena pesan ini
+# ditampilkan dan dicatat di log.
 last_error_line() {
-    grep -v '^[[:space:]]*$' "$1" 2>/dev/null | tail -n 1 | cut -c1-300
+    grep -v '^[[:space:]]*$' "$1" 2>/dev/null | tail -n 1 | cut -c1-300 |
+        sed -E 's#(://)[^/@[:space:]]*@#\1***@#g; s#([?&][A-Za-z_-]*(token|signature|key|password|secret)[A-Za-z_-]*=)[^&[:space:]]*#\1***#gI'
 }
 
 region_line() {
@@ -1071,7 +1074,8 @@ volume_check() {
 
     get_volume "$id" || rc=$?
     if (( rc == 1 )); then
-        SKIP_REASON="not found"
+        # Pesan API asli ikut ditampilkan/dicatat (ID salah, region/cloud lain, dsb.)
+        SKIP_REASON="not found: $V_ERR"
         remember_volume "$id"
         return 0
     elif (( rc != 0 )); then

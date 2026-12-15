@@ -4,6 +4,7 @@
 # State di $STUB_STATE:
 #   calls.log            setiap pemanggilan (argv, tanpa opsi microversion)
 #   volumes/<id>.json    output "volume show -f json" (hilang = not found)
+#   volerr/<id>          stderr "volume show" (exit 1), mis. error API selain not found
 #   snaps/<id>.json      output "volume snapshot list --volume <id> ..." (default [])
 #   servers/<id>.json    output "server show"
 #   mig/<id>             "<dst> <kind> <n>" — ditulis stub cinder saat migrate diterima
@@ -129,6 +130,7 @@ case "$*" in
     "volume show "*" -f json")
         id="$3"
         f="$S/volumes/$id.json"
+        [[ -f "$S/volerr/$id" ]] && { cat "$S/volerr/$id" >&2; exit 1; }
         [[ -f "$f" ]] || { echo "No volume with a name or ID of '$id' exists." >&2; exit 1; }
         if [[ -f "$S/mig/$id" ]]; then
             read -r dst kind n status0 < "$S/mig/$id"

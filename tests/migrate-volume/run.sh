@@ -345,7 +345,10 @@ t_precheck() {
     mk_vol 09 good ceph "$P1"
     mk_vol 10 enc ceph "$P1" '.encrypted = true'
     mk_vol 11 prevok ceph "$P1" '.migration_status = "success"'
-    run_direct -- --volumes "$(for i in 01 02 03 04 05 06 07 08 09 10 11 99; do printf '%s,' "$(vid "$i")"; done)" --dry-run --auto-pool
+    mkdir -p "$WORK/state/volerr"
+    printf 'Unable to establish connection to https://admin:s3cr3t@cinder:8776/v3/x?X-Auth-Token=tok123: (HTTP 503)\n' \
+        > "$WORK/state/volerr/$(vid 98)"
+    run_direct -- --volumes "$(for i in 01 02 03 04 05 06 07 08 09 10 11 98 99; do printf '%s,' "$(vid "$i")"; done)" --dry-run --auto-pool
     expect_eq "exit 0" "$RC" 0
     expect_match "snapshot" "$OUT" "snap .*punya 1 snapshot"
     expect_match "in-use tanpa --allow-in-use" "$OUT" "inuse-no .*in-use \\(butuh --allow-in-use\\)"
@@ -355,7 +358,11 @@ t_precheck() {
     expect_match "replikasi aktif" "$OUT" "repl .*replication_status=enabled"
     expect_match "group" "$OUT" "group .*anggota group g1"
     expect_match "type tanpa kandidat" "$OUT" "lvmtype .*tidak ada pool kandidat"
-    expect_match "not found" "$OUT" "$(vid 99) .*not found"
+    expect_match "not found + pesan API" "$OUT" "$(vid 99) .*not found: No volume with a name or ID of '$(vid 99)' exists"
+    expect_match "not found: pesan API di log" "$(log_text)" "plan=SKIP reason=\"not found: No volume with a name or ID of '$(vid 99)' exists"
+    expect_match "lookup failed + pesan API" "$OUT" "$(vid 98) .*lookup failed: Unable to establish connection .*\\(HTTP 503\\)"
+    expect_match "lookup failed: kredensial URL dimasker" "$OUT" "https://\\*\\*\\*@cinder:8776/v3/x\\?X-Auth-Token=\\*\\*\\*"
+    expect_true "kredensial URL tidak tampil/tercatat" bash -c "! grep -qE 's3cr3t|tok123' <<< \"\$1\" && ! grep -rqE 's3cr3t|tok123' '$WORK/log'" _ "$OUT"
     expect_match "encrypted available: peringatan" "$OUT" "volume encrypted"
     expect_match "rencana: good, enc, prevok" "$OUT" "Akan dimigrasi : 3 volume"
     expect_match "pool tujuan auto = P5" "$OUT" "good .*$P1 → $P5"
