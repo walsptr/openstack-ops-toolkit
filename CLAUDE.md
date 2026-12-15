@@ -215,6 +215,7 @@ bash -n main.sh install.sh */*.sh          # syntax (includes lib/*.sh)
 shellcheck -x main.sh install.sh */*.sh     # dev tool, no warnings allowed
 bash tests/live-migrate/run.sh              # live-migrate tests (stub CLI, tmux)
 bash tests/delete-volume/run.sh             # delete-volume tests (stub CLI, tmux)
+bash tests/migrate-volume/run.sh            # migrate-volume (stub openstack/cinder/curl/fzf, tmux, setsid, pgrep)
 bash tests/upload-img/run.sh                # upload-img tests (stub CLI + stub qemu-img, tmux)
 bash tests/collect-public-fip/run.sh        # collect-public-fip tests (stub CLI + stub curl, tmux)
 bash tests/list-instances-by-host/run.sh    # list-instances-by-host tests (stub CLI + stub curl, tmux)

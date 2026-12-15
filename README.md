@@ -216,6 +216,7 @@ Generated with `bash main.sh --workdir . --list`:
 | Search Instance | servers | `servers/search-instance.sh` | no | Cari VM berdasarkan nama atau ID, tampilkan project, domain, fixed IP, dan floating IP |
 | Delete Volume | volumes | `volumes/delete-volume.sh` | yes | Delete available Cinder volumes (single ID or list), including snapshots (--purge) |
 | Import Volume from NetApp | volumes | `volumes/import-vol-from-netapp.sh` | yes | Bring an existing NetApp volume under Cinder management (cinder manage) |
+| Migrate Volume | volumes | `volumes/migrate-volume.sh` | yes | Migrasi volume ke pool Cinder lain (batch), pool dipilih manual atau otomatis sesuai volume type |
 
 ### Live Migrate Instances (`servers/live-migrate.sh`)
 
@@ -472,6 +473,103 @@ because they cannot be retrieved after deletion. Each run also writes
 `log/volumes/delete-volume-<run_id>-results.tsv` (timestamp, volume_id, name, project_name,
 domain_name, created_at, status, size_gb, snapshot_count, snapshot_ids, result, duration_s,
 message), one line as soon as each volume is done, including skipped ones.
+
+### Migrate Volume (`volumes/migrate-volume.sh`)
+
+Migrates Cinder volumes to another pool with `cinder migrate <volume> <host@backend#pool>`, one at a
+time (or up to 3 in parallel), and monitors `migration_status`, `status` and the volume host until the
+migration finishes. Requires an admin role, `jq` and the `cinder` client (python-cinderclient).
+
+```bash
+bash volumes/migrate-volume.sh --list-pools                                  # pools + pool x type matrix, read-only
+bash volumes/migrate-volume.sh --file vols.txt --dry-run                     # pick a pool per type, plan only
+bash volumes/migrate-volume.sh --volumes ID1,ID2 --auto-pool                 # largest matching pool per type
+bash volumes/migrate-volume.sh --file vols.txt --pool 'hostgroup@ceph2#ceph2' --no-confirm
+```
+
+| Option | Description |
+|---|---|
+| `--volumes LIST` / `--file PATH` | Volume IDs separated by commas, or a file (one ID per line or comma separated, `#` comments). Without either, IDs are pasted interactively (lines and/or commas; end with an empty line or `Ctrl-D`). CRLF, spaces and duplicates are cleaned; invalid UUIDs → `SKIPPED (invalid id)` |
+| `--pool POOL` | One target pool for all volumes (exact `host@backend#pool` from `--list-pools`). Volumes whose type does not match it are skipped |
+| (default) | Per volume type: fzf picker (numbered menu without fzf) with the candidate pools — matching, not the source pool of every volume of that type, large enough for the smallest volume — matching pools first, largest free capacity first |
+| `--auto-pool` | No picker: the matching pool with the largest free capacity per type (shown in the plan) |
+| `--include-uncertain` | Also offer/allow "uncertain" pools (labelled), see below |
+| `--list-pools` | Show pools (backend, protocol, thin/thick, free/total GB, over-subscription ratio), the pool x volume type matrix (`OK` / `?` / `-`) and the reasons for `?`, then exit |
+| `--allow-in-use` | Allow `in-use` volumes (Nova swap volume) with an extra confirmation |
+| `--force-host-copy`, `--lock-volume` | Passed as `--force-host-copy True` / `--lock-volume True`; the script stops if the installed client does not know the option. `--lock-volume` only affects `available` volumes (status `maintenance` during the migration) |
+| `--no-confirm` | Full plan, then **one** batch confirmation (type the number of volumes); `in-use` volumes need an extra y/N |
+| `--parallel N` | Up to N (max 3) migrations at the same time; all confirmations happen first, then a final y/N. Migrations load the storage backend |
+| `--dry-run` | Pre-checks, pool selection and plan only; never calls `cinder migrate`, no lock, no report |
+| `--interval SEC` | Polling interval (default 10) |
+| `--timeout SEC` | Monitoring limit per volume (default 3600; `90m` for minutes) |
+
+**Authentication:** python-cinderclient reads only `OS_*` variables (`OS_AUTH_URL`, `OS_USERNAME`,
+...), not `OS_CLOUD`/`clouds.yaml`. With an RC file that only sets `OS_CLOUD` the migration stops with a
+clear message (`--dry-run` / `--list-pools` only warn); the script never switches to another command.
+At startup `cinder version-list` is used as an authentication probe (exit code only).
+
+**Pools and matching.** Pools and capabilities are read once per run from the Cinder API
+(`GET /scheduler-stats/get_pools?detail=True` through `lib/api.sh`), falling back to
+`openstack volume backend pool list --long` (OSC 7.x returns all capabilities; OSC 5.5.2 on RHOSP 17.1
+has no such command with volume API v3 and the cloud has no v2 endpoint, so there only the API works;
+clients that return fixed columns without `free_capacity_gb` make the affected checks "uncertain"). Volume types and extra specs come from
+`openstack volume type list --long`. Matching follows the Cinder scheduler (Wallaby
+`CapabilitiesFilter` and `extra_specs_ops`):
+
+- `volume_backend_name` (when set in the type) must equal the pool's value;
+- other unscoped or `capabilities:` keys are compared with the pool capability, including the operators
+  `=` (numeric ≥), `==`, `!=`, `>=`, `<=`, `s==`, `s!=`, `s<`, `s<=`, `s>`, `s>=`, `<in>`, `<is>`, `<or>`
+  (list capabilities match when one element matches);
+- `provisioning:type` thin/thick requires the pool's `thin_/thick_provisioning_support`;
+- **uncertain** (`?`): a key the pool does not report (Cinder's `CapabilitiesFilter` would reject the
+  pool), keys with another scope (vendor keys such as `netapp:...`, used by the driver, not the
+  scheduler), or values Cinder cannot compare. Uncertain pools are only offered/allowed with
+  `--include-uncertain`. Cinder's scheduler still validates the target when migrating: a rejected pool
+  ends as `migration_status=error` before data is copied.
+
+Capacity follows Cinder's `CapacityFilter`: thick = `min(free, total - reserved - provisioned)`;
+thin = `(total - reserved) x max_over_subscription_ratio - provisioned` plus the provisioned-ratio check.
+Volumes planned to the same pool in the batch are added up. Unknown values (`auto` ratio, missing fields)
+give a warning, not a rejection; `infinite`/`unknown` free capacity passes, as in Cinder.
+
+**Pre-checks** (again right before each migration; changes since the plan → `SKIPPED`):
+status `available` (or `in-use` with `--allow-in-use`); not multiattach; `migration_status` empty /
+`success` / `error` / `deleting`; no snapshots (`--all-projects`); not in a group or consistency group;
+`replication_status` empty, `disabled` or `not-capable`; target pool ≠ source pool; type matches the
+target; enough capacity. `in-use` volumes need exactly one attached instance in vm_state
+`active`/`paused`/`resized` and must not be encrypted (Nova swap volume limits, see the comments in the
+script for the Wallaby source references). Encrypted `available` volumes get a warning. Every volume that is
+not migrated is listed in **"Volume yang TIDAK dimigrasi"** with its reason.
+
+**Execution.** The active region and the plan (ID, name, project, size, type, status, source → target
+pool) are shown before any change. Per-volume confirmation: `y` migrate, `n` skip (`DECLINED`), `c`
+change the target pool for this volume (picker), `q` stop the batch. `cinder migrate` always exits 0 —
+even when the API rejects the request — so the result is read from its output: only
+`Request to migrate volume <id> has been accepted.` counts; `Migration for volume <id> failed: ...` or
+unrecognised output → `FAILED`. After acceptance the migration must be seen running within 60 s
+(`migration_status` starting/migrating/completing, `updated_at` changed, or host already moved;
+`OSOPS_MIGRATE_DETECT_TIMEOUT`), otherwise `FAILED (migrasi tidak terdeteksi berjalan)`.
+
+| Result | Meaning |
+|---|---|
+| `SUCCESS` | `migration_status=success`, host = target pool, status back to the original (`available`/`in-use`) |
+| `FAILED` | `migration_status=error` (with the Cinder user message when available), `success` but host unchanged, request rejected, or not detected |
+| `TIMEOUT` | Monitoring stopped after `--timeout`; Cinder has no abort, the migration may still be running (last status in the reason) |
+| `ABORTED` | `Ctrl-C` while migrating (monitoring stopped, migration continues), or not processed (`q`, interrupt) |
+| `DECLINED` / `SKIPPED` | Declined by the operator / pre-check failed |
+
+`Ctrl-C` never tries to cancel a migration: the summary lists every volume whose migration was
+requested and is not finished (also in `--parallel` mode, and volumes interrupted while
+`cinder migrate` itself was running) with a check command:
+`openstack volume show <id> -c status -c migration_status -c os-vol-host-attr:host`.
+
+Safety and audit: only one run at a time (`flock` on `log/volumes/migrate-volume.lock`); a warning
+outside `tmux`/`screen`. Volume details are logged before each migration (`VOLUME_INFO`), status changes
+as `MIGRATION_STATUS`, one `log_result` per volume (`TIMEOUT` is logged as `ABORTED` with
+`msg="TIMEOUT: ..."` plus a `TIMEOUT` event). Each run writes
+`log/volumes/migrate-volume-<run_id>-results.tsv` (permission 600: volume_id, name, size_gb, type,
+src_pool, dst_pool, result, duration_s, reason). The exit code is 1 when any volume is `FAILED` or
+`TIMEOUT`.
 
 ### Upload Image (`images/upload-img.sh`)
 
@@ -1567,7 +1665,8 @@ Relative paths resolve against the workdir. Existing `scripts.env` files in the 
 
 Category directories are discovered dynamically; add a directory to add a category.
 
-Tests for `servers/live-migrate.sh`, `volumes/delete-volume.sh`, `images/upload-img.sh`,
+Tests for `servers/live-migrate.sh`, `volumes/delete-volume.sh`, `volumes/migrate-volume.sh` (stub
+`cinder` that, like the real client, exits 0 when the API rejects a migration), `images/upload-img.sh`,
 `network/collect-public-fip.sh`, `servers/list-instances-by-host.sh`, `network/get-ip-info.sh` and
 `servers/search-instance.sh` (its stub emulates Nova's `name` regex filter on MySQL and PostgreSQL) run
 against a stub OpenStack CLI (and stub `qemu-img` / `curl`; no cloud needed; requires `tmux`, `jq`,
@@ -1587,6 +1686,7 @@ backups made by the real backup script; some tests wait for the 120 s rollback t
 bash tests/live-migrate/run.sh            # all tests
 bash tests/live-migrate/run.sh abort      # only tests whose name matches
 bash tests/delete-volume/run.sh
+bash tests/migrate-volume/run.sh
 bash tests/upload-img/run.sh
 bash tests/collect-public-fip/run.sh
 bash tests/list-instances-by-host/run.sh
@@ -1616,6 +1716,8 @@ bash tests/restore-network-state/run.sh
 | `Direktori log tidak bisa ditulis: ... — log dialihkan ke ...` | Your user cannot write to `log/`. Add the user to the log group (`sudo usermod -aG <group> <user>`, then log in again) or re-run `./install.sh --log-group <group>`. Until then, logs are in the fallback directory shown. |
 | `Live migration lain sedang berjalan` | Another `live-migrate.sh` run holds `log/servers/live-migrate.lock` (the holder is shown). Wait for it to finish |
 | `Delete volume lain sedang berjalan` | Another `delete-volume.sh` run holds `log/volumes/delete-volume.lock` (the holder is shown). Wait for it to finish |
+| `Migrate volume lain sedang berjalan` | Another `migrate-volume.sh` run holds `log/volumes/migrate-volume.lock` (the holder is shown). Wait for it to finish |
+| `RC file hanya berisi OS_CLOUD` (migrate-volume) | `cinder` does not read `clouds.yaml`: source an RC file that exports `OS_AUTH_URL`, `OS_USERNAME`, ... |
 | `Cloud hanya mendukung compute microversion ... (< 2.30)` | Live migration to a chosen host needs compute API ≥ 2.30 |
 | `Sumber URL butuh import method web-download, tidak tersedia di region ...` | The active region's Glance does not offer `web-download`: download the file and use `--file` |
 | `Upload ditolak karena ada lebih dari satu image bernama ...` | The OpenStack client refuses an upload when more than one visible image has that name: use another name, or rename/hide the old images (rotation) |

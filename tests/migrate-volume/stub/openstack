@@ -1,0 +1,175 @@
+#!/bin/bash
+# Stub OpenStack CLI untuk tests/migrate-volume (dipakai lewat OSOPS_OS_CMD).
+#
+# State di $STUB_STATE:
+#   calls.log            setiap pemanggilan (argv, tanpa opsi microversion)
+#   volumes/<id>.json    output "volume show -f json" (hilang = not found)
+#   snaps/<id>.json      output "volume snapshot list --volume <id> ..." (default [])
+#   servers/<id>.json    output "server show"
+#   mig/<id>             "<dst> <kind> <n>" — ditulis stub cinder saat migrate diterima
+#   polls/<id>           jumlah "volume show" sejak migrate diterima
+#   active/<id>          migrasi yang belum final (untuk cek paralel)
+#   scen/pools           api (default; pool lewat curl) | cli | cli-old | fail | none
+#   scen/types_string    1 = Properties sebagai string (format lama) -> fallback type show
+#   scen/versions        max microversion (default 3.64) | fail
+#
+# kind (perubahan volume per "volume show" ke-N sejak diterima):
+#   ok N        migrating, lalu success + host tujuan (status kembali)
+#   error N     migrating, lalu migration_status error
+#   nohost N    migrating, lalu success tetapi host tidak berubah
+#   stuck       tetap migrating (timeout / Ctrl-C)
+#   nodetect    tidak ada perubahan sama sekali (stub cinder juga tidak mengubah)
+
+# shellcheck disable=SC2016  # filter jq dalam kutip tunggal
+
+set -o errexit
+set -o nounset
+set -o pipefail
+
+: "${STUB_STATE:?STUB_STATE belum diset}"
+FIX="$(cd "$(dirname "${BASH_SOURCE[0]}")/../fixtures" && pwd)"
+S="$STUB_STATE"
+
+# Buang opsi global microversion (dicatat terpisah)
+args=()
+while (( $# > 0 )); do
+    case "$1" in
+        --os-volume-api-version|--os-compute-api-version)
+            printf '%s %s\n' "$1" "$2" >> "$S/versions.log"
+            shift 2 ;;
+        *) args+=("$1"); shift ;;
+    esac
+done
+set -- "${args[@]}"
+printf '%s\n' "$*" >> "$S/calls.log"
+
+scen() {
+    local f="$S/scen/$1"
+    if [[ -f "$f" ]]; then cat "$f"; else echo "$2"; fi
+}
+
+bump() {
+    local f="$S/$1/$2" n=0
+    mkdir -p "$S/$1"
+    [[ -f "$f" ]] && n="$(cat "$f")"
+    n=$(( n + 1 ))
+    echo "$n" > "$f"
+    echo "$n"
+}
+
+upd() {
+    local f="$1"
+    shift
+    jq "$@" "$f" > "$f.tmp.$$" && mv "$f.tmp.$$" "$f"
+}
+
+case "$*" in
+    "versions show --service block-storage -f json")
+        v="$(scen versions 3.64)"
+        [[ "$v" == "fail" ]] && { echo "versions show gagal" >&2; exit 1; }
+        printf '[{"Region Name":"RegionOne","Service Type":"block-storage","Version":"3.0","Status":"CURRENT","Endpoint":"http://cinder.example:8776/v3/","Min Microversion":"3.0","Max Microversion":"%s"}]\n' "$v"
+        ;;
+    "versions show --service volumev3 -f json")
+        echo "[]"
+        ;;
+    "catalog show volumev3 -f json")
+        if [[ "$(scen pools api)" == cli* ]]; then
+            echo "No service with a type, name or ID of 'volumev3' exists." >&2
+            exit 1
+        fi
+        echo '{"endpoints":[{"id":"e1","interface":"public","region_id":"RegionOne","region":"RegionOne","url":"http://cinder.example:8776/v3/a0000000000000000000000000000001"}],"id":"c1","name":"cinderv3","type":"volumev3"}'
+        ;;
+    "catalog show block-storage -f json")
+        echo "No service with a type, name or ID of 'block-storage' exists." >&2
+        exit 1
+        ;;
+    "token issue -f json")
+        echo '{"expires":"2099-01-01T00:00:00+0000","id":"gAAAAAstubTOKENrahasia-0123456789","project_id":"a0000000000000000000000000000001","user_id":"u1"}'
+        ;;
+    "volume backend pool list --long -f json")
+        case "$(scen pools api)" in
+            none)
+                # OSC 5.5.2 + volume API v3 (RHOSP 17.1): perintah tidak ada, pesan ke stdout
+                echo "openstack: 'volume backend pool list --long -f json' is not an openstack command. See 'openstack --help'."
+                exit 2
+                ;;
+            cli-old) cat "$FIX/pools-cli-old.json" ;;
+            *)       cat "$FIX/pools-cli.json" ;;
+        esac
+        ;;
+    "volume type list --long -f json")
+        if [[ "$(scen types_string 0)" == "1" ]]; then
+            jq --arg q "'" '[ .[] | .Properties = (.Properties | to_entries | map("\(.key)=\($q)\(.value)\($q)") | join(", ")) ]' "$FIX/types.json"
+        else
+            cat "$FIX/types.json"
+        fi
+        ;;
+    "volume type show "*" -f json")
+        name="$4"
+        jq -e --arg n "$name" '[ .[] | select(.Name == $n or .ID == $n) ][0]
+            | if . == null then error("x") else {id: .ID, name: .Name, properties: .Properties} end' \
+            "$FIX/types.json" 2>/dev/null || { echo "No volumetype with a name or ID of '$name' exists." >&2; exit 1; }
+        ;;
+    "project list -f json")
+        cat "$FIX/projects.json"
+        ;;
+    "server show "*" -f json")
+        f="$S/servers/$3.json"
+        [[ -f "$f" ]] || { echo "No server with a name or ID of '$3' exists." >&2; exit 1; }
+        cat "$f"
+        ;;
+    "volume snapshot list "*)
+        id=""
+        for (( i = 1; i <= $#; i++ )); do
+            [[ "${!i}" == "--volume" ]] && { j=$(( i + 1 )); id="${!j}"; }
+        done
+        [[ " $* " == *" --all-projects "* ]] || echo "tanpa-all-projects $id" >> "$S/errors.log"
+        if [[ -f "$S/snaps/$id.json" ]]; then cat "$S/snaps/$id.json"; else echo '[]'; fi
+        ;;
+    "volume show "*" -f json")
+        id="$3"
+        f="$S/volumes/$id.json"
+        [[ -f "$f" ]] || { echo "No volume with a name or ID of '$id' exists." >&2; exit 1; }
+        if [[ -f "$S/mig/$id" ]]; then
+            read -r dst kind n status0 < "$S/mig/$id"
+            poll="$(bump polls "$id")"
+            n="${n:-2}"
+            case "$kind" in
+                ok)
+                    if (( poll >= n )); then
+                        upd "$f" --arg d "$dst" --arg s "$status0" '.migration_status = "success" | ."os-vol-host-attr:host" = $d | .status = $s'
+                        rm -f "$S/mig/$id" "$S/active/$id"
+                    else
+                        upd "$f" '.migration_status = "migrating"'
+                    fi
+                    ;;
+                error)
+                    if (( poll >= n )); then
+                        upd "$f" --arg s "$status0" '.migration_status = "error" | .status = $s'
+                        rm -f "$S/mig/$id" "$S/active/$id"
+                    else
+                        upd "$f" '.migration_status = "migrating"'
+                    fi
+                    ;;
+                nohost)
+                    if (( poll >= n )); then
+                        upd "$f" '.migration_status = "success"'
+                        rm -f "$S/mig/$id" "$S/active/$id"
+                    else
+                        upd "$f" '.migration_status = "migrating"'
+                    fi
+                    ;;
+                stuck)
+                    upd "$f" '.migration_status = "migrating"'
+                    ;;
+                nodetect) ;;
+            esac
+        fi
+        cat "$f"
+        ;;
+    *)
+        echo "stub openstack: perintah tidak dikenal: $*" >&2
+        echo "UNKNOWN $*" >> "$S/errors.log"
+        exit 2
+        ;;
+esac

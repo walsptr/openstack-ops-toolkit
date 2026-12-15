@@ -1,0 +1,32 @@
+{
+  "pools": [
+    {"name": "hostgroup@tripleo_ceph#tripleo_ceph",
+     "capabilities": {"volume_backend_name": "tripleo_ceph", "storage_protocol": "ceph",
+                      "free_capacity_gb": 1000, "total_capacity_gb": 2000,
+                      "thin_provisioning_support": true, "thick_provisioning_support": false,
+                      "max_over_subscription_ratio": "20.0", "provisioned_capacity_gb": 500,
+                      "reserved_percentage": 0, "iops": 500, "multiattach": true}},
+    {"name": "hostgroup@tripleo_ceph2#ceph2",
+     "capabilities": {"volume_backend_name": "tripleo_ceph", "storage_protocol": "ceph",
+                      "free_capacity_gb": 5000, "total_capacity_gb": 6000,
+                      "thin_provisioning_support": true, "thick_provisioning_support": false,
+                      "max_over_subscription_ratio": "1.5", "provisioned_capacity_gb": 100,
+                      "reserved_percentage": 0}},
+    {"name": "hostgroup@netapp_a#pool_a",
+     "capabilities": {"volume_backend_name": "netapp_a", "storage_protocol": "nfs",
+                      "free_capacity_gb": 50, "total_capacity_gb": 100,
+                      "thin_provisioning_support": false, "thick_provisioning_support": true,
+                      "allocated_capacity_gb": 40, "reserved_percentage": 0, "compression": false}},
+    {"name": "hostgroup@netapp_b#pool_b",
+     "capabilities": {"volume_backend_name": "netapp_a", "storage_protocol": "nfs",
+                      "free_capacity_gb": 400, "total_capacity_gb": 500,
+                      "thin_provisioning_support": true, "thick_provisioning_support": false,
+                      "max_over_subscription_ratio": 2, "provisioned_capacity_gb": 100,
+                      "reserved_percentage": 0, "compression": true, "iops": 2000,
+                      "tags": ["silver", "gold"]}},
+    {"name": "hostgroup@lvm#lvm",
+     "capabilities": {"storage_protocol": "iSCSI", "free_capacity_gb": "infinite",
+                      "total_capacity_gb": "infinite", "thin_provisioning_support": false,
+                      "thick_provisioning_support": true, "reserved_percentage": 0}}
+  ]
+}

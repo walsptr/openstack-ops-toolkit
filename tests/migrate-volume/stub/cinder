@@ -1,0 +1,92 @@
+#!/bin/bash
+# Stub cinder CLI (python-cinderclient) untuk tests/migrate-volume (OSOPS_CINDER_CMD).
+#
+# Seperti cinderclient asli (v3/shell.py do_migrate), "migrate" selalu exit 0,
+# juga saat API menolak; hasilnya hanya terlihat dari teks output.
+#
+# State di $STUB_STATE:
+#   cinder.log          argv setiap pemanggilan
+#   cscen/<id>          accept (default) | reject | garbage | exit1 | slow
+#   scen/<id>           kind progres untuk stub openstack (default "ok 2")
+#   scen/cinder_auth    ok (default) | fail
+#   scen/cinder_help    new (default) | old (tanpa --lock-volume)
+#   maxactive           jumlah migrasi aktif tertinggi (cek --parallel)
+
+# shellcheck disable=SC2016
+
+set -o errexit
+set -o nounset
+set -o pipefail
+
+: "${STUB_STATE:?STUB_STATE belum diset}"
+S="$STUB_STATE"
+printf '%s\n' "$*" >> "$S/cinder.log"
+
+scen() {
+    local f="$S/$1"
+    if [[ -f "$f" ]]; then cat "$f"; else echo "$2"; fi
+}
+
+[[ "${1:-}" == "--os-volume-api-version" ]] && shift 2
+
+case "${1:-}" in
+    version-list)
+        if [[ "$(scen scen/cinder_auth ok)" == "fail" ]]; then
+            echo "ERROR: The request you have made requires authentication. (HTTP 401)" >&2
+            exit 1
+        fi
+        printf '+------+---------+\n| Id   | Status  |\n+------+---------+\n| v3.0 | CURRENT |\n+------+---------+\n'
+        ;;
+    help)
+        echo "usage: cinder migrate [--force-host-copy [<True|False>]]"
+        if [[ "$(scen scen/cinder_help new)" == "new" ]]; then
+            echo "                      [--lock-volume [<True|False>]]"
+        fi
+        echo "                      <volume> [<host>]"
+        ;;
+    migrate)
+        shift
+        pos=()
+        while (( $# > 0 )); do
+            case "$1" in
+                --force-host-copy|--lock-volume) shift 2 ;;
+                *) pos+=("$1"); shift ;;
+            esac
+        done
+        id="${pos[0]}" dst="${pos[1]}"
+        f="$S/volumes/$id.json"
+        case "$(scen "cscen/$id" accept)" in
+            reject)
+                echo "Migration for volume $id failed: Invalid volume: Volume $id status must be available or in-use, must not be migrating, have snapshots, be replicated, be part of a group and destination host/cluster must be different than the current one (HTTP 400) (Request-ID: req-x)."
+                exit 0
+                ;;
+            garbage)
+                echo "Something unexpected happened"
+                exit 0
+                ;;
+            exit1)
+                echo "ERROR: Unable to establish connection to http://cinder.example:8776" >&2
+                exit 1
+                ;;
+            slow)
+                sleep 30
+                ;;
+        esac
+        read -r kind n < <(scen "scen/$id" "ok 2")
+        status0="$(jq -r .status "$f")"
+        mkdir -p "$S/mig" "$S/active"
+        echo "$dst $kind ${n:-2} $status0" > "$S/mig/$id"
+        if [[ "$kind" != "nodetect" ]]; then
+            jq '.migration_status = "starting" | .updated_at = "2026-12-15T10:00:00.000000"' "$f" > "$f.tmp.$$" && mv "$f.tmp.$$" "$f"
+            : > "$S/active/$id"
+        fi
+        act="$(find "$S/active" -type f | wc -l)"
+        max="$(cat "$S/maxactive" 2>/dev/null || echo 0)"
+        (( act > max )) && echo "$act" > "$S/maxactive"
+        echo "Request to migrate volume $id has been accepted."
+        ;;
+    *)
+        echo "stub cinder: perintah tidak dikenal: $*" >&2
+        exit 2
+        ;;
+esac

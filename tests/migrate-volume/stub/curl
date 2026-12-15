@@ -1,0 +1,56 @@
+#!/bin/bash
+# Stub curl untuk tests/migrate-volume (OSOPS_CURL): Cinder API
+#   GET .../scheduler-stats/get_pools?detail=True  -> fixtures/pools-api.json
+#   GET .../messages?resource_uuid=<id>            -> $STUB_STATE/messages/<id>.json
+# Token wajib dikirim lewat stdin (-K -), tidak pernah lewat argumen.
+#
+#   scen/pools   api (default) | fail (HTTP 500) | cli / cli-old (tidak dipanggil)
+
+set -o errexit
+set -o nounset
+set -o pipefail
+
+: "${STUB_STATE:?STUB_STATE belum diset}"
+FIX="$(cd "$(dirname "${BASH_SOURCE[0]}")/../fixtures" && pwd)"
+S="$STUB_STATE"
+TOKEN="gAAAAAstubTOKENrahasia-0123456789"
+
+printf '%s\n' "$*" >> "$S/curl.log"
+
+out="" url="" cfg=""
+while (( $# > 0 )); do
+    case "$1" in
+        -K)  [[ "$2" == "-" ]] && cfg="$(cat)"; shift 2 ;;
+        -o)  out="$2"; shift 2 ;;
+        --connect-timeout|--max-time|--cacert|--cert|--key) shift 2 ;;
+        -*)  shift ;;
+        *)   url="$1"; shift ;;
+    esac
+done
+
+if [[ "$cfg" != *"header = \"X-Auth-Token: $TOKEN\""* ]]; then
+    echo "curl: (22) The requested URL returned error: 401" >&2
+    exit 22
+fi
+
+scen="api"
+[[ -f "$S/scen/pools" ]] && scen="$(cat "$S/scen/pools")"
+
+case "$url" in
+    */scheduler-stats/get_pools\?detail=True)
+        if [[ "$scen" == "fail" || "$scen" == "none" ]]; then
+            echo "curl: (22) The requested URL returned error: 500" >&2
+            exit 22
+        fi
+        cat "$FIX/pools-api.json" > "$out"
+        ;;
+    */messages\?resource_uuid=*)
+        [[ "$cfg" == *"OpenStack-API-Version: volume 3.3"* ]] || echo "messages-tanpa-microversion" >> "$S/errors.log"
+        id="${url##*=}"
+        if [[ -f "$S/messages/$id.json" ]]; then cat "$S/messages/$id.json" > "$out"; else echo '{"messages":[]}' > "$out"; fi
+        ;;
+    *)
+        echo "curl: (22) The requested URL returned error: 404" >&2
+        exit 22
+        ;;
+esac

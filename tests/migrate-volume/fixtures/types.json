@@ -1,0 +1,10 @@
+[
+  {"ID": "t-ceph", "Name": "ceph", "Is Public": true, "Description": null, "Properties": {"volume_backend_name": "tripleo_ceph"}},
+  {"ID": "t-gold", "Name": "netapp-gold", "Is Public": true, "Description": null, "Properties": {"volume_backend_name": "netapp_a", "compression": "<is> True"}},
+  {"ID": "t-vendor", "Name": "netapp-vendor", "Is Public": true, "Description": null, "Properties": {"volume_backend_name": "netapp_a", "netapp:raid_type": "raid_dp"}},
+  {"ID": "t-fast", "Name": "fast", "Is Public": true, "Description": null, "Properties": {"capabilities:iops": ">= 1000"}},
+  {"ID": "t-tagged", "Name": "tagged", "Is Public": true, "Description": null, "Properties": {"tags": "<or> bronze <or> gold"}},
+  {"ID": "t-lvm", "Name": "lvm", "Is Public": true, "Description": null, "Properties": {"volume_backend_name": "lvm"}},
+  {"ID": "t-thick", "Name": "thick", "Is Public": true, "Description": null, "Properties": {"volume_backend_name": "netapp_a", "provisioning:type": "thick"}},
+  {"ID": "t-plain", "Name": "plain", "Is Public": true, "Description": null, "Properties": {}}
+]

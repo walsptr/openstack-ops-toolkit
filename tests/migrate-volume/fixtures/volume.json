@@ -1,0 +1,9 @@
+{
+  "id": "", "name": "", "status": "available", "size": 10, "type": "ceph",
+  "os-vol-host-attr:host": "hostgroup@tripleo_ceph#tripleo_ceph",
+  "migration_status": null, "os-vol-mig-status-attr:migstat": null,
+  "os-vol-tenant-attr:tenant_id": "a0000000000000000000000000000001",
+  "multiattach": false, "encrypted": false, "replication_status": null,
+  "consistencygroup_id": null, "group_id": null,
+  "updated_at": "2026-12-01T00:00:00.000000", "attachments": []
+}

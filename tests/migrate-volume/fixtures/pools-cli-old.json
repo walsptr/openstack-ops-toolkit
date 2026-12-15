@@ -1,0 +1,52 @@
+[
+  {
+    "Name": "hostgroup@tripleo_ceph#tripleo_ceph",
+    "Protocol": "ceph",
+    "Thick": false,
+    "Thin": true,
+    "Volumes": 3,
+    "Capacity": 2000,
+    "Allocated": 0,
+    "Max Over Ratio": "20.0"
+  },
+  {
+    "Name": "hostgroup@tripleo_ceph2#ceph2",
+    "Protocol": "ceph",
+    "Thick": false,
+    "Thin": true,
+    "Volumes": 3,
+    "Capacity": 6000,
+    "Allocated": 0,
+    "Max Over Ratio": "1.5"
+  },
+  {
+    "Name": "hostgroup@netapp_a#pool_a",
+    "Protocol": "nfs",
+    "Thick": true,
+    "Thin": false,
+    "Volumes": 3,
+    "Capacity": 100,
+    "Allocated": 40,
+    "Max Over Ratio": "1.0"
+  },
+  {
+    "Name": "hostgroup@netapp_b#pool_b",
+    "Protocol": "nfs",
+    "Thick": false,
+    "Thin": true,
+    "Volumes": 3,
+    "Capacity": 500,
+    "Allocated": 0,
+    "Max Over Ratio": 2
+  },
+  {
+    "Name": "hostgroup@lvm#lvm",
+    "Protocol": "iSCSI",
+    "Thick": true,
+    "Thin": false,
+    "Volumes": 3,
+    "Capacity": "infinite",
+    "Allocated": 0,
+    "Max Over Ratio": "1.0"
+  }
+]
